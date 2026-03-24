@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Darts Master Pro - Lendl vs Yanik</title>
+    <style>
+        :root { --accent: #00ff88; --bg: #1a1a1a; --card: #252525; --active: #00ccff; --toast: #ffcc00; --target: #ff9900; }
+        body { font-family: 'Segoe UI', sans-serif; background: var(--bg); color: #eee; text-align: center; margin: 0; padding: 10px; overflow-x: hidden; }
+        
+        #refereeToast {
+            position: fixed; top: -100px; left: 50%; transform: translateX(-50%);
+            background: var(--toast); color: #000; padding: 15px 40px; border-radius: 50px;
+            font-weight: bold; font-size: 1.5em; z-index: 1000; transition: 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5); white-space: nowrap;
+        }
+        #refereeToast.show { top: 20px; }
+
+        .setup-screen { background: var(--card); padding: 20px; border-radius: 15px; max-width: 400px; margin: 20px auto; border: 1px solid #444; }
+        input, select { width: 90%; padding: 12px; margin: 8px 0; border-radius: 8px; border: 1px solid #444; background: #111; color: white; font-size: 16px; }
+        #game { display: none; max-width: 950px; margin: auto; }
+        .players-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 15px; margin: 15px 0; }
+        .player-card { padding: 15px; border: 3px solid #333; border-radius: 12px; background: var(--card); transition: 0.3s; opacity: 0.5; position: relative; }
+        .active { border-color: var(--active); opacity: 1; transform: scale(1.02); box-shadow: 0 0 20px rgba(0, 204, 255, 0.2); }
+        .score { font-size: 65px; font-weight: bold; margin: 0; color: var(--accent); }
+        
+        /* New: Checkout Hint Style */
+        .checkout-hint { color: var(--target); font-weight: bold; font-size: 1.1em; margin: 5px 0; min-height: 1.2em; text-transform: uppercase; letter-spacing: 1px; }
+
+        .turn-summary { background: rgba(0,0,0,0.3); padding: 8px; border-radius: 8px; margin: 10px 0; min-height: 50px; display: flex; flex-direction: column; justify-content: center; }
+        .dart-log { font-weight: bold; color: var(--active); font-size: 1.1em; }
+        .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #444; margin: 0 4px; }
+        .dot.filled { background: var(--accent); box-shadow: 0 0 5px var(--accent); }
+        .marks-grid { font-size: 1.1em; color: #ccc; background: rgba(0,0,0,0.4); padding: 12px; border-radius: 8px; font-family: monospace; text-align: left; display: inline-block; }
+        .mark-row { padding: 3px 0; border-bottom: 1px solid #333; width: 140px; }
+        .controls { background: #111; padding: 15px; border-radius: 15px; position: sticky; bottom: 10px; border: 1px solid #333; }
+        button { background: var(--accent); color: #000; border: none; padding: 12px 20px; font-size: 16px; border-radius: 50px; cursor: pointer; font-weight: bold; margin: 5px; }
+        .winner-bg { background: gold !important; color: black !important; }
+    </style>
+</head>
+<body>
+
+    <div id="refereeToast">CHECK!</div>
+
+    <div id="setup" class="setup-screen">
+        <h1>🎯 Darts Pro</h1>
+        <input type="text" id="p1" value="Lendl">
+        <input type="text" id="p2" value="Yanik">
+        <select id="gameMode">
+            <option value="cricket">Cricket</option>
+            <option value="501">501 (Double Out)</option>
+            <option value="301">301 (Double Out)</option>
+            <option value="101">101 (Double Out)</option>
+        </select>
+        <label style="display:block; margin-top:10px; font-size:0.8em; color:#888;">Referee Voice:</label>
+        <select id="voiceSelect"></select>
+        <button onclick="startGame()" style="margin-top:20px;">START GAME</button>
+    </div>
+
+    <div id="game">
+        <h2 id="status">Ready</h2>
+        <div id="playersDisplay" class="players-grid"></div>
+        <div class="controls">
+            <form onsubmit="handleManualSubmit(event)">
+                <input type="text" id="manualEntry" placeholder="t20, d20, 20, db, b, m" autocomplete="off">
+                <button type="submit">Add</button>
+            </form>
+            <button onclick="toggleVoice()" id="voiceBtn">🎤 Voice: OFF</button>
+            <button onclick="performUndo()" style="background:#ff4444; color:white;">Undo</button>
+            <button onclick="showSetup()" style="background:#666; color:white;">Setup</button>
+        </div>
+    </div>
+
+<script>
+    let players = [], currentPlayerIdx = 0, dartsThrown = 0, turnTotal = 0, currentTurnLog = [], historyStack = [], isGameOver = false, isListening = false, recognition, selectedMode = 'cricket', allVoices = [];
+
+    function refereeMessage(text, isAlert = false) {
+        const toast = document.getElementById('refereeToast');
+        toast.innerText = text.toUpperCase();
+        toast.style.background = isAlert ? "#ff4444" : "#ffcc00";
+        toast.style.color = isAlert ? "white" : "black";
+        toast.classList.add('show');
+        setTimeout(() => toast.classList.remove('show'), 2500);
+        speak(text);
+    }
+
+    function loadVoices() {
+        allVoices = window.speechSynthesis.getVoices();
+        const vs = document.getElementById('voiceSelect');
+        vs.innerHTML = '';
+        let femaleIdx = 0;
+        const femaleNames = ["samantha", "victoria", "karen", "siri", "female", "moira"];
+        allVoices.forEach((v, i) => {
+            const opt = document.createElement('option');
+            opt.value = i; opt.textContent = v.name;
+            vs.appendChild(opt);
+            if (femaleNames.some(fn => v.name.toLowerCase().includes(fn)) && femaleIdx === 0) femaleIdx = i;
+        });
+        vs.value = femaleIdx;
+    }
+    window.speechSynthesis.onvoiceschanged = loadVoices;
+    loadVoices();
+
+    function speak(t) {
+        window.speechSynthesis.cancel();
+        const msg = new SpeechSynthesisUtterance(t);
+        msg.voice = allVoices[document.getElementById('voiceSelect').value];
+        window.speechSynthesis.speak(msg);
+    }
+
+    if ('webkitSpeechRecognition' in window) {
+        recognition = new webkitSpeechRecognition();
+        recognition.continuous = true;
+        recognition.onresult = (e) => {
+            if (isGameOver) return;
+            processInput(e.results[e.results.length - 1][0].transcript.toLowerCase());
+        };
+    }
+
+    function startGame() {
+        selectedMode = document.getElementById('gameMode').value;
+        const startScore = (selectedMode === 'cricket') ? 0 : parseInt(selectedMode);
+        currentPlayerIdx = 0; dartsThrown = 0; turnTotal = 0; currentTurnLog = []; historyStack = []; isGameOver = false;
+        document.body.className = "";
+
+        players = [
+            { name: document.getElementById('p1').value || "Lendl", score: startScore, marks: { 20:0, 19:0, 18:0, 17:0, 16:0, 15:0, 25:0 } },
+            { name: document.getElementById('p2').value || "Yanik", score: startScore, marks: { 20:0, 19:0, 18:0, 17:0, 16:0, 15:0, 25:0 } }
+        ];
+
+        document.getElementById('setup').style.display = 'none';
+        document.getElementById('game').style.display = 'block';
+        updateUI();
+        speak(`Game on. ${players[0].name} to throw.`);
+    }
+
+    function processInput(cmd) {
+        if (cmd.includes("undo")) { performUndo(); return; }
+        let target = -1; let mult = 1; let callout = "";
+
+        if (cmd === "m" || cmd === "0" || cmd.includes("miss")) { target = 0; callout = "Miss"; }
+        else if (cmd === "db" || cmd.includes("double bull")) { target = 25; mult = 2; callout = "Double Bullseye"; }
+        else if (cmd === "b" || cmd.includes("bull")) { target = 25; mult = 1; callout = "Bullseye"; }
+        else {
+            if (cmd.startsWith("t") || cmd.includes("triple")) mult = 3;
+            else if (cmd.startsWith("d") || cmd.includes("double")) mult = 2;
+            let numMatch = cmd.match(/\d+/);
+            if (numMatch) target = parseInt(numMatch[0]);
+        }
+
+        const isRealDart = (target === 0 || target === 25 || (target >= 1 && target <= 20));
+
+        if (isRealDart) {
+            if (target > 0 && callout === "") callout = (mult === 3 ? "Triple " : mult === 2 ? "Double " : "") + target;
+            speak(callout);
+            recordDart(target, mult, (mult === 3 ? "T" : mult === 2 ? "D" : "S") + (target === 0 ? "0" : target));
+        }
+    }
+
+    function recordDart(num, mult, label) {
+        saveState();
+        currentTurnLog.push(label);
+        let p = players[currentPlayerIdx];
+        let dartVal = num * mult;
+        turnTotal += dartVal;
+
+        if (selectedMode === 'cricket') {
+            if (num > 0 && [20,19,18,17,16,15,25].includes(num)) {
+                for (let i = 0; i < mult; i++) {
+                    if (p.marks[num] < 3) {
+                        p.marks[num]++;
+                        if (p.marks[num] === 3) {
+                            setTimeout(() => refereeMessage(`Check ${num === 25 ? 'Bull' : num}`), 400);
+                        }
+                    }
+                    else if (players.some((opp, idx) => idx !== currentPlayerIdx && opp.marks[num] < 3)) {
+                        p.score += num;
+                    }
+                }
+            }
+        } else {
+            let newScore = p.score - dartVal;
+            if (newScore === 0 && mult === 2) { p.score = 0; }
+            else if (newScore <= 1) { 
+                refereeMessage("BUST!", true);
+                dartsThrown = 2; 
+            }
+            else { p.score = newScore; }
+        }
+
+        dartsThrown++;
+        checkWinner();
+        if (dartsThrown >= 3 && !isGameOver) {
+            updateUI();
+            setTimeout(summarizeTurn, 700);
+        } else { updateUI(); }
+    }
+
+    function summarizeTurn() {
+        let call = turnTotal + " scored";
+        if (turnTotal === 180) {
+            refereeMessage("180!", false);
+            call = "One hundred and eighty!";
+        }
+        speak(call);
+        setTimeout(nextPlayer, 1100);
+    }
+
+    function nextPlayer() {
+        dartsThrown = 0; turnTotal = 0; currentTurnLog = [];
+        currentPlayerIdx = (currentPlayerIdx + 1) % players.length;
+        let p = players[currentPlayerIdx];
+        
+        let hint = getCheckoutHint(p.score);
+        let msg = `${p.name}, you require ${p.score}.`;
+        if (hint) {
+            msg += ` Try ${hint}.`;
+            refereeMessage(`${p.name}: Require ${p.score}`); // Show requirement in toast
+        }
+        
+        speak(msg);
+        updateUI();
+    }
+
+    function getCheckoutHint(score) {
+        if (selectedMode === 'cricket' || score <= 0) return null;
+        if (score <= 40 && score % 2 === 0) return `double ${score/2}`;
+        if (score === 50) return "double bullseye";
+        return null;
+    }
+
+    function checkWinner() {
+        let p = players[currentPlayerIdx];
+        let won = false;
+        if (selectedMode === 'cricket') {
+            let closed = Object.values(p.marks).every(m => m >= 3);
+            if (closed && p.score >= Math.max(...players.map(pl => pl.score))) won = true;
+        } else if (p.score === 0) won = true;
+        if (won) { 
+            isGameOver = true; 
+            document.body.className = "winner-bg"; 
+            refereeMessage(`WINNER: ${p.name}`);
+        }
+    }
+
+    function updateUI() {
+        const grid = document.getElementById('playersDisplay');
+        grid.innerHTML = players.map((p, i) => {
+            const isActive = i === currentPlayerIdx;
+            const hint = getCheckoutHint(p.score);
+            
+            let dots = `<div>`;
+            for(let d=1; d<=3; d++) dots += `<span class="dot ${isActive && d <= dartsThrown ? 'filled' : ''}"></span>`;
+            dots += `</div>`;
+            
+            let gameHtml = (selectedMode === 'cricket') ? 
+                `<div class="marks-grid">` + [20,19,18,17,16,15,25].map(t => `<div class="mark-row">${t==25?'BULL':t}: [${'X'.repeat(p.marks[t])}]</div>`).join('') + `</div>` :
+                `<div class="checkout-hint">${isActive && hint ? 'Target: ' + hint : ''}</div>`;
+
+            return `<div class="player-card ${isActive ? 'active' : ''}">
+                <h3>${p.name}</h3>
+                <div class="score">${p.score}</div>
+                ${gameHtml}
+                <div class="turn-summary">
+                    <div class="dart-log">${isActive ? currentTurnLog.join(" • ") : "Wait"}</div>
+                    ${dots}
+                </div>
+            </div>`;
+        }).join('');
+        document.getElementById('status').innerText = isGameOver ? "WINNER!" : `${selectedMode.toUpperCase()}: ${players[currentPlayerIdx].name}`;
+    }
+
+    function saveState() {
+        historyStack.push({ p: JSON.parse(JSON.stringify(players)), curr: currentPlayerIdx, d: dartsThrown, log: [...currentTurnLog], tt: turnTotal });
+    }
+
+    function performUndo() {
+        if (historyStack.length > 0) {
+            let last = historyStack.pop();
+            players = last.p; currentPlayerIdx = last.curr; dartsThrown = last.d; currentTurnLog = last.log; turnTotal = last.tt;
+            isGameOver = false; document.body.className = ""; updateUI();
+            speak("Undo.");
+        }
+    }
+
+    function showSetup() { document.getElementById('setup').style.display = 'block'; document.getElementById('game').style.display = 'none'; }
+    function handleManualSubmit(e) { e.preventDefault(); const val = document.getElementById('manualEntry').value.toLowerCase().trim(); if (val) processInput(val); document.getElementById('manualEntry').value = ''; }
+    function toggleVoice() {
+        isListening = !isListening;
+        isListening ? recognition.start() : (recognition.stop(), isListening = false);
+        document.getElementById('voiceBtn').innerText = isListening ? "🎤 Voice: ON" : "🎤 Voice: OFF";
+        document.getElementById('voiceBtn').style.background = isListening ? "#ff8800" : "";
+    }
+</script>
+</body>
+</html>
